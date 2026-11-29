@@ -1466,8 +1466,8 @@
     return String(name || '').replace(/[\\/:*?"<>|\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim();
   }
 
-  /** 把整张表格（含标题行、凭证行、合计行）渲染成 canvas；quality = 清晰度倍数 */
-  async function renderLedgerCanvas(ledger, quality) {
+  /** 把整张表格（含标题行、凭证行、合计行）转成可任意缩放的 SVG，返回 { svg, width, height } */
+  async function buildLedgerShot(ledger) {
     /* 懒加载图片先解码，保证排版高度与屏幕上一致 */
     const srcImgs = $$('img', ledger);
     await Promise.all(srcImgs.map((im) => (im.decode ? im.decode().catch(() => {}) : Promise.resolve())));
@@ -1532,26 +1532,32 @@
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + fw + '" height="' + fh +
       '" viewBox="0 0 ' + fw + ' ' + fh + '"><foreignObject x="0" y="0" width="' + fw + '" height="' + fh + '">' +
       xml + '</foreignObject></svg>';
+    return { svg: svg, width: fw, height: fh };
+  }
 
+  /** 按倍数把 SVG 栅格化成 canvas（倍数越大越清晰、文件越大） */
+  async function rasterizeLedgerShot(shot, scale) {
     const svgImg = new Image();
     await new Promise((resolve, reject) => {
       svgImg.onload = () => resolve();
       svgImg.onerror = () => reject(new Error('图片渲染失败'));
-      svgImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      svgImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(shot.svg);
     });
-
-    /* 按清晰度倍数导出；超长表格自动降级，避免超出 canvas 尺寸/面积限制 */
-    const requested = Math.max(1, Number(quality) || 2);
-    const maxScale = Math.min(16000 / fw, 16000 / fh, Math.sqrt(2.4e8 / (fw * fh)));
-    const scale = Math.max(0.5, Math.min(requested, maxScale));
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(fw * scale));
-    canvas.height = Math.max(1, Math.round(fh * scale));
+    canvas.width = Math.max(1, Math.round(shot.width * scale));
+    canvas.height = Math.max(1, Math.round(shot.height * scale));
     const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('画布过大');
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(svgImg, 0, 0, canvas.width, canvas.height);
     return canvas;
+  }
+
+  function canvasToBlob(canvas, mime) {
+    return new Promise((resolve, reject) => {
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('图片生成失败'))), mime, 0.92);
+    });
   }
 
   function openExportImage(ledger) {
@@ -1596,19 +1602,35 @@
     const msg = $('#export-img-msg');
     const format = $('#export-img-format').value || 'png';
     const base = sanitizeFileName($('#export-img-name').value) || '表格';
+    const mime = format === 'jpg' ? 'image/jpeg' : (format === 'webp' ? 'image/webp' : 'image/png');
     if (btn) btn.disabled = true;
     if (msg) msg.textContent = '正在生成图片…';
     try {
-      const quality = Number($('#export-img-quality').value) || 2;
-      const canvas = await renderLedgerCanvas(ledger, quality);
-      const mime = format === 'jpg' ? 'image/jpeg' : (format === 'webp' ? 'image/webp' : 'image/png');
-      const blob = await new Promise((resolve, reject) => {
-        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('图片生成失败'))), mime, 0.92);
-      });
+      const requested = Math.max(1, Number($('#export-img-quality').value) || 2);
+      const shot = await buildLedgerShot(ledger);
+      /* canvas 单边上限 32767、面积上限约 2.4 亿像素；超出上限时逐级降低倍数，保证能导出 */
+      const maxScale = Math.min(32767 / shot.width, 32767 / shot.height,
+        Math.sqrt(2.4e8 / (shot.width * shot.height)));
+      let scale = Math.max(0.3, Math.min(requested, maxScale));
+      let canvas = null;
+      let blob = null;
+      for (let i = 0; i < 5; i += 1) {
+        if (msg) msg.textContent = '正在生成图片…（' + scale.toFixed(2) + ' 倍）';
+        try {
+          canvas = await rasterizeLedgerShot(shot, scale);
+          blob = await canvasToBlob(canvas, mime);
+          break;
+        } catch (e) {
+          if (i === 4) throw e;
+          scale = Math.round(scale * 0.75 * 100) / 100;
+        }
+      }
       downloadBlob(blob, base + '.' + format);
-      if (msg) msg.textContent = '已导出：' + base + '.' + format;
+      let tip = '已导出：' + base + '.' + format + '（' + canvas.width + '×' + canvas.height + '）';
+      if (scale < requested - 0.05) tip += '，表格过长已自动降低清晰度';
+      if (msg) msg.textContent = tip;
       setStatus('表格图片已导出');
-      setTimeout(() => { if (exportImgTarget === ledger) closeExportImage(); }, 800);
+      setTimeout(() => { if (exportImgTarget === ledger) closeExportImage(); }, 1400);
     } catch (e) {
       if (msg) msg.textContent = '导出失败：' + (e && e.message ? e.message : '未知错误');
     } finally {
