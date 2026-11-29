@@ -653,7 +653,7 @@ button { cursor: pointer; }
 /* ---------- 凭证行 ---------- */
 .voucher-row td {
   background: #fbfcfe; height: auto; padding: 0; vertical-align: top;
-  border-bottom: 1px dashed var(--border);
+  border-bottom: 1px solid var(--lg-border, var(--border));
 }
 .voucher-wrap { position: relative; padding: 6px 36px 6px 8px; min-height: 40px; }
 .voucher-cell {
