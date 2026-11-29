@@ -78,6 +78,7 @@
 
   let lastRange = null;
   let lastTableInput = null; // 最后聚焦的表格原生输入框（.lg-desc/.lg-amount/.lg-date）
+  let lastLedger = null; // 最后点击 / 聚焦的表格（供工具栏「折叠凭证」「插入标题」使用）
   let ctxTargetId = null;
   let imgCtxTarget = null;
   let ctxMenuOpen = null; // 'ctx' | 'sidebar' | null
@@ -303,6 +304,9 @@
     normalizeImgs();
     normalizeLedgers();
     recalcTotals();
+    lastLedger = null;
+    lastTableInput = null;
+    syncVoucherBtn(null);
     el.docScroll.scrollTop = 0;
     resetHistory();
   }
@@ -602,7 +606,7 @@
     clearTimeout(hist.timer);
     hist.undo = [];
     hist.redo = [];
-    hist.last = el.docBody.innerHTML;
+    hist.last = bodyHTML();
   }
 
   function scheduleHistory() {
@@ -614,7 +618,7 @@
   function commitHistory(immediate) {
     if (hist.muted) return;
     const push = () => {
-      const html = el.docBody.innerHTML;
+      const html = bodyHTML();
       if (html === hist.last) return;
       hist.undo.push(hist.last);
       if (hist.undo.length > 80) hist.undo.shift();
@@ -669,9 +673,18 @@
     });
   }
 
+  /** 取正文 HTML；「折叠凭证」只是视图状态，序列化前临时移除，避免写进文档数据 */
+  function bodyHTML() {
+    const folded = $$('.ledger.vouchers-folded', el.docBody);
+    folded.forEach((lg) => lg.classList.remove('vouchers-folded'));
+    const html = el.docBody.innerHTML;
+    folded.forEach((lg) => lg.classList.add('vouchers-folded'));
+    return html;
+  }
+
   function serialize() {
     syncTables();
-    return el.docBody.innerHTML;
+    return bodyHTML();
   }
 
   async function saveNow() {
@@ -891,7 +904,7 @@
       '<div class="ledger-resize" title="拖动调整表格宽度（仅内容列变化）"></div>' +
       '<table class="ledger-table">' +
       '<colgroup>' +
-      '<col class="col-date" style="width:120px">' +
+      '<col class="col-date" style="width:140px">' +
       '<col class="col-type" style="width:84px">' +
       '<col class="col-desc">' +
       '<col class="col-amount" style="width:116px">' +
@@ -927,13 +940,16 @@
     if (tbl && !ledger.querySelector('colgroup')) {
       const cg = document.createElement('colgroup');
       cg.innerHTML =
-        '<col class="col-date" style="width:120px">' +
+        '<col class="col-date" style="width:140px">' +
         '<col class="col-type" style="width:84px">' +
         '<col class="col-desc">' +
         '<col class="col-amount" style="width:116px">' +
         '<col class="col-op" style="width:32px">';
       tbl.insertBefore(cg, tbl.firstChild);
     }
+    /* 旧文档的日期列只有 120px，桌面端会把日期最后一位裁掉，统一升级到 140px */
+    const dateCol = ledger.querySelector('colgroup col.col-date');
+    if (dateCol) dateCol.style.width = '140px';
     if (!ledger.querySelector('.ledger-resize')) {
       const h = document.createElement('div');
       h.className = 'ledger-resize';
@@ -1267,12 +1283,95 @@
     const ledger = desc.closest('.ledger');
     const ownerRow = desc.closest('.ledger-row');
     if (!ledger || !ownerRow) { setStatus('请先把光标放到表格的内容输入框里'); return; }
+    /* 折叠状态下新增凭证行会被隐藏，插入前先展开 */
+    if (isVouchersFolded(ledger)) { ledger.classList.remove('vouchers-folded'); syncVoucherBtn(ledger); }
     const end = groupEndRow(ownerRow);
     const v = createVoucherRow();
     end.after(v);
     recalcTotals(); markDirty(); commitHistory(true);
     desc.focus(); // 还焦点给来源内容框（浏览器恢复其选区）
     v.scrollIntoView({ block: 'nearest' });
+  }
+
+  /* ---------------- 折叠凭证 / 插入标题 ---------------- */
+
+  function isVouchersFolded(ledger) {
+    return !!(ledger && ledger.classList.contains('vouchers-folded'));
+  }
+
+  /** 工具栏「折叠凭证 / 插入标题」当前应操作的表格：最近点击的表格优先，其次光标所在表格 */
+  function currentLedger() {
+    if (lastLedger && el.docBody.contains(lastLedger)) return lastLedger;
+    const ctx = findLedgerContext();
+    return ctx ? ctx.ledger : null;
+  }
+
+  /** 同步工具栏按钮文案与折叠状态（探测表格是否已折叠） */
+  function syncVoucherBtn(ledger) {
+    const btn = $('#btn-voucher-toggle');
+    if (!btn) return;
+    const folded = isVouchersFolded(ledger === undefined ? currentLedger() : ledger);
+    btn.textContent = folded ? '展开凭证' : '折叠凭证';
+    btn.classList.toggle('active', folded);
+  }
+
+  function toggleVouchers() {
+    if (!state.activeId) return;
+    const ledger = currentLedger();
+    if (!ledger) { setStatus('请先点击表格中的任意位置'); return; }
+    const folded = isVouchersFolded(ledger);
+    ledger.classList.toggle('vouchers-folded', !folded);
+    syncVoucherBtn(ledger);
+    if (folded) setStatus('已展开凭证行');
+    else {
+      const n = ledger.querySelectorAll('tr.voucher-row').length;
+      setStatus(n ? `已折叠 ${n} 条凭证行` : '该表格没有凭证行，已切换为折叠状态');
+    }
+  }
+
+  function selectAllText(node) {
+    node.focus();
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const sel = window.getSelection();
+    if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+    lastRange = range.cloneRange();
+  }
+
+  function createTitleRow(text) {
+    const tr = document.createElement('tr');
+    tr.className = 'lg-title-row';
+    tr.innerHTML =
+      '<td colspan="5"><div class="lg-title-wrap">' +
+      '<div class="lg-title-text" contenteditable="true" data-placeholder="表格标题" spellcheck="false"></div>' +
+      '<button class="lg-title-del" type="button" contenteditable="false" title="删除标题行">✕</button>' +
+      '</div></td>';
+    tr.querySelector('.lg-title-text').textContent = text || '';
+    return tr;
+  }
+
+  /** 在表格第一行（表头之上）插入标题行；已存在则聚焦，不重复插入 */
+  function insertLedgerTitle() {
+    if (!state.activeId) return;
+    const ledger = currentLedger();
+    if (!ledger) { setStatus('请先点击表格中的任意位置'); return; }
+    const tbl = ledger.querySelector('.ledger-table');
+    const thead = tbl ? tbl.querySelector('thead') : null;
+    if (!thead) return;
+    const existing = thead.querySelector('tr.lg-title-row');
+    if (existing) {
+      const tx0 = existing.querySelector('.lg-title-text');
+      if (tx0) selectAllText(tx0);
+      setStatus('该表格已有标题行');
+      return;
+    }
+    const doc = findMeta(state.activeId);
+    const row = createTitleRow(doc ? doc.name : '');
+    thead.insertBefore(row, thead.firstChild);
+    const tx = row.querySelector('.lg-title-text');
+    if (tx) selectAllText(tx);
+    markDirty(); commitHistory(true);
+    setStatus('已在表格第一行插入标题行');
   }
 
   function insertMoney(type) {
@@ -1950,7 +2049,7 @@
   /** 表格右边缘拖拽调宽：只改 .ledger 宽度，内容列自动吸收，固定列不变 */
   function bindTableResize() {
     let dragging = null;
-    const MIN = 412; // 固定列 120+84+116+32 + 内容列最小 60
+    const MIN = 432; // 固定列 140+84+116+32 + 内容列最小 60
     const onMove = (e) => {
       if (!dragging) return;
       const dx = e.clientX - dragging.startX;
@@ -2001,6 +2100,15 @@
     el.docBody.addEventListener('focusin', (e) => {
       if (isTableInput(e.target)) { lastTableInput = e.target; syncToolbarToInput(e.target); }
       else if (e.target && e.target.isContentEditable) { lastTableInput = null; updateFormatState(); }
+      const lg = e.target && e.target.closest ? e.target.closest('.ledger') : null;
+      if (lg) { lastLedger = lg; syncVoucherBtn(lg); }
+    });
+
+    /* 记录最后点击的表格：工具栏「折叠凭证 / 插入标题」以此定位；点表格外则清空 */
+    el.docBody.addEventListener('mousedown', (e) => {
+      const lg = e.target && e.target.closest ? e.target.closest('.ledger') : null;
+      lastLedger = lg;
+      syncVoucherBtn(lg);
     });
 
     /* 侧边栏头部按钮 */
@@ -2231,6 +2339,17 @@
         recalcTotals(); markDirty(); commitHistory(true);
         return;
       }
+      /* 表格标题行：右侧删除按钮 */
+      const titleDel = event.target.closest ? event.target.closest('.lg-title-del') : null;
+      if (titleDel) {
+        const trow = titleDel.closest('tr.lg-title-row');
+        if (trow) {
+          trow.remove();
+          markDirty(); commitHistory(true);
+          setStatus('已删除标题行');
+        }
+        return;
+      }
       const rowDel = event.target.closest ? event.target.closest('.lg-del') : null;
       if (rowDel) {
         const row = rowDel.closest('.ledger-row');
@@ -2371,6 +2490,8 @@
     $('#btn-income').addEventListener('click', () => insertMoney('income'));
     $('#btn-expense').addEventListener('click', () => insertMoney('expense'));
     $('#btn-total').addEventListener('click', () => insertTotal());
+    $('#btn-voucher-toggle').addEventListener('click', toggleVouchers);
+    $('#btn-insert-title').addEventListener('click', insertLedgerTitle);
 
     /* 设置 / 备份 / 导入导出 / 登出 */
     el.btnSettings.addEventListener('click', () => openSettings());

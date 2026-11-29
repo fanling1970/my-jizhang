@@ -344,7 +344,7 @@ button { cursor: pointer; }
 .ledger-table td:last-child { border-right: 0; }
 .ledger-table tbody tr:last-child td { border-bottom: 1px solid var(--lg-border, var(--border)); }
 
-.c-date { width: 120px; }
+.c-date { width: 140px; }
 .c-type { width: 84px; }
 .c-desc { width: auto; }
 .c-amount { width: 116px; text-align: right; }
@@ -365,6 +365,34 @@ button { cursor: pointer; }
 }
 .ledger-table td.num input { text-align: right; font-variant-numeric: tabular-nums; }
 .ledger-table input::placeholder { color: #b9bec6; }
+
+/* 日期完整显示：收紧内边距与日历图标占位，避免最后一位被裁掉 */
+.ledger-table input.lg-date { padding: 0 6px; }
+.ledger-table input[type="date"]::-webkit-datetime-edit { padding: 0; }
+.ledger-table input[type="date"]::-webkit-calendar-picker-indicator { margin: 0; padding: 0; }
+
+/* 折叠凭证：只隐藏凭证行，不改变文档数据 */
+.ledger.vouchers-folded tr.voucher-row { display: none; }
+
+/* 表格标题行（只能是表格第一行） */
+.ledger-table tr.lg-title-row td {
+  height: auto; padding: 0;
+  border-bottom: 1px solid var(--lg-border, var(--border));
+}
+.lg-title-wrap { display: flex; align-items: flex-start; gap: 6px; padding: 4px 8px; }
+.lg-title-text {
+  flex: 1; min-width: 0; min-height: 26px; padding: 2px 0;
+  font-size: calc(var(--lg-fs, 13px) + 6px); font-weight: 700;
+  color: inherit; line-height: 1.4; outline: none; word-break: break-word;
+}
+.lg-title-text:empty::before { content: attr(data-placeholder); color: #b9bec6; font-weight: 500; }
+.lg-title-del {
+  flex-shrink: 0; display: grid; place-items: center;
+  width: 22px; height: 22px; margin-top: 3px; padding: 0;
+  border: 0; border-radius: 3px; background: transparent;
+  color: #b9bec6; font-size: 12px;
+}
+.lg-title-del:hover { background: var(--expense-bg); color: var(--expense); }
 
 .lg-type { cursor: pointer; font-weight: 500; }
 .ledger-row[data-type="income"] .lg-type { color: var(--income); }
