@@ -927,6 +927,7 @@
       '<button class="lg-add" data-type="income" type="button">＋ 收入</button>' +
       '<button class="lg-add" data-type="expense" type="button">－ 支出</button>' +
       '<button class="lg-add" data-act="voucher" type="button">＋ 凭证</button>' +
+      '<button class="lg-add lg-export" data-act="export-image" type="button" title="把整张表格导出为图片">导出图片</button>' +
       '<button class="lg-set" data-act="settings" type="button" title="表格设置（字号/加粗/颜色/背景/边框/行高）">⚙</button>' +
       '</div>';
     wrap.querySelector('tbody').appendChild(createLedgerRow(type));
@@ -972,6 +973,12 @@
       const b = document.createElement('button');
       b.className = 'lg-add'; b.dataset.act = 'voucher'; b.type = 'button'; b.textContent = '＋ 凭证';
       bar.appendChild(b);
+    }
+    if (bar && !bar.querySelector('[data-act="export-image"]')) {
+      const b = document.createElement('button');
+      b.className = 'lg-add lg-export'; b.dataset.act = 'export-image'; b.type = 'button';
+      b.title = '把整张表格导出为图片'; b.textContent = '导出图片';
+      bar.insertBefore(b, bar.querySelector('.lg-set'));
     }
     if (bar && !bar.querySelector('[data-act="settings"]')) {
       const s = document.createElement('button');
@@ -1372,6 +1379,232 @@
     if (tx) selectAllText(tx);
     markDirty(); commitHistory(true);
     setStatus('已在表格第一行插入标题行');
+  }
+
+  /* ---------------- 导出表格图片 ---------------- */
+
+  let exportImgTarget = null;
+  let exporting = false;
+
+  /* SVG foreignObject 不加载外部样式，需把计算后的样式逐个内联 */
+  const EXPORT_PROPS = [
+    'display', 'box-sizing', 'width', 'height', 'min-width', 'min-height', 'max-width', 'max-height',
+    'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+    'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+    'border-top', 'border-right', 'border-bottom', 'border-left', 'border-radius',
+    'border-collapse', 'border-spacing', 'table-layout',
+    'background-color', 'color', 'font-family', 'font-size', 'font-weight', 'font-style',
+    'line-height', 'letter-spacing', 'text-align', 'text-decoration', 'text-transform',
+    'vertical-align', 'white-space', 'word-break', 'overflow-wrap', 'overflow',
+    'flex-direction', 'flex-wrap', 'justify-content', 'align-items', 'align-self',
+    'gap', 'row-gap', 'column-gap', 'position', 'top', 'left', 'right', 'bottom',
+    'transform', 'transform-origin', 'object-fit', 'opacity', 'visibility',
+  ];
+
+  function inlineStyleTree(src, dst) {
+    if (!src || !dst || src.nodeType !== 1 || dst.nodeType !== 1) return;
+    const cs = getComputedStyle(src);
+    let css = '';
+    for (const p of EXPORT_PROPS) {
+      const v = cs.getPropertyValue(p);
+      if (v) css += p + ':' + v + ';';
+    }
+    dst.style.cssText = css;
+    const sKids = src.children;
+    const dKids = dst.children;
+    const n = Math.min(sKids.length, dKids.length);
+    for (let i = 0; i < n; i += 1) inlineStyleTree(sKids[i], dKids[i]);
+  }
+
+  function imgToDataUrl(src) {
+    if (/^data:/i.test(src)) return Promise.resolve(src);
+    return fetch(src, { credentials: 'same-origin' })
+      .then((res) => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.blob();
+      })
+      .then((blob) => new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result));
+        r.onerror = () => reject(r.error || new Error('图片读取失败'));
+        r.readAsDataURL(blob);
+      }));
+  }
+
+  /** 原生表单控件在 SVG 里无法正常渲染，替换成外观一致的纯文本 */
+  function replaceLedgerControls(src, clone) {
+    const SEL = 'input.lg-date, input.lg-desc, input.lg-amount, select.lg-type';
+    const sList = $$(SEL, src);
+    const cList = $$(SEL, clone);
+    const n = Math.min(sList.length, cList.length);
+    for (let i = 0; i < n; i += 1) {
+      const s = sList[i];
+      const c = cList[i];
+      let text = '';
+      let isPlaceholder = false;
+      if (s.matches('.lg-date')) {
+        text = (s.value || s.getAttribute('value') || '').replace(/-/g, '/');
+      } else if (s.tagName === 'SELECT') {
+        const opt = s.options[s.selectedIndex];
+        text = opt ? opt.textContent : '';
+      } else {
+        text = s.value || '';
+        if (!text) { text = s.getAttribute('placeholder') || ''; isPlaceholder = true; }
+      }
+      const div = document.createElement('div');
+      const right = s.matches('.lg-amount');
+      div.style.cssText = c.style.cssText +
+        'display:flex;align-items:center;box-sizing:border-box;justify-content:' +
+        (right ? 'flex-end' : 'flex-start') + ';';
+      div.textContent = text;
+      if (isPlaceholder) div.style.color = '#b9bec6';
+      c.replaceWith(div);
+    }
+  }
+
+  function sanitizeFileName(name) {
+    return String(name || '').replace(/[\\/:*?"<>|\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  /** 把整张表格（含标题行、凭证行、合计行）渲染成 canvas */
+  async function renderLedgerCanvas(ledger) {
+    /* 懒加载图片先解码，保证排版高度与屏幕上一致 */
+    const srcImgs = $$('img', ledger);
+    await Promise.all(srcImgs.map((im) => (im.decode ? im.decode().catch(() => {}) : Promise.resolve())));
+
+    const rect = ledger.getBoundingClientRect();
+    const tableEl = ledger.querySelector('.ledger-table');
+    const tRect = tableEl ? tableEl.getBoundingClientRect() : rect;
+    const w = Math.max(1, Math.round(rect.width));
+    /* 高度按表格本身算：底部按钮条不导出，避免底部留白 */
+    const h = Math.max(1, Math.round(tRect.height) + 2);
+
+    /* 导出时始终包含被折叠的凭证行 */
+    const wasFolded = ledger.classList.contains('vouchers-folded');
+    if (wasFolded) ledger.classList.remove('vouchers-folded');
+    let clone;
+    try {
+      clone = ledger.cloneNode(true);
+      inlineStyleTree(ledger, clone);
+    } finally {
+      if (wasFolded) ledger.classList.add('vouchers-folded');
+    }
+
+    /* 去掉只用于编辑的控件与操作列 */
+    $$('.ledger-resize, .ledger-bar, .img-dots, .voucher-del, .lg-del, .lg-title-del', clone).forEach((n) => n.remove());
+    $$('.c-op', clone).forEach((n) => n.remove());
+    $$('col.col-op', clone).forEach((n) => n.remove());
+    $$('td[colspan="5"]', clone).forEach((td) => td.setAttribute('colspan', '4'));
+    replaceLedgerControls(ledger, clone);
+
+    /* SVG 内不能引用外部资源：图片统一转成 dataURL */
+    const cache = new Map();
+    for (const im of $$('img', clone)) {
+      const src = im.getAttribute('src') || '';
+      if (!src) { im.remove(); continue; }
+      try {
+        if (!cache.has(src)) cache.set(src, await imgToDataUrl(src));
+        im.setAttribute('src', cache.get(src));
+        im.removeAttribute('loading');
+        im.removeAttribute('decoding');
+      } catch { im.remove(); }
+    }
+
+    clone.style.margin = '0';
+    clone.style.width = w + 'px';
+    clone.style.height = h + 'px';
+    clone.style.overflow = 'visible';
+    clone.style.borderRadius = '4px';
+
+    const holder = document.createElement('div');
+    holder.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+    holder.style.cssText = 'width:' + w + 'px;height:' + h + 'px;background:#ffffff;';
+    holder.appendChild(clone);
+
+    const xml = new XMLSerializer().serializeToString(holder);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h +
+      '" viewBox="0 0 ' + w + ' ' + h + '"><foreignObject x="0" y="0" width="' + w + '" height="' + h + '">' +
+      xml + '</foreignObject></svg>';
+
+    const svgImg = new Image();
+    await new Promise((resolve, reject) => {
+      svgImg.onload = () => resolve();
+      svgImg.onerror = () => reject(new Error('图片渲染失败'));
+      svgImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    });
+
+    /* 2 倍分辨率导出，超长表格自动降级，避免超出 canvas 限制 */
+    const scale = Math.max(1, Math.min(2, 8000 / w, 8000 / h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(svgImg, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  function openExportImage(ledger) {
+    if (!ledger) return;
+    const modal = $('#export-img-modal');
+    if (!modal) return;
+    exportImgTarget = ledger;
+    const title = ledger.querySelector('.lg-title-text');
+    const doc = findMeta(state.activeId);
+    let name = sanitizeFileName(title ? title.textContent : '');
+    if (!name) name = sanitizeFileName(doc ? doc.name : '') || '表格';
+    const nameInput = $('#export-img-name');
+    nameInput.value = name;
+    $('#export-img-msg').textContent = '';
+    modal.hidden = false;
+    nameInput.focus();
+    nameInput.select();
+  }
+
+  function closeExportImage() {
+    const modal = $('#export-img-modal');
+    if (modal) modal.hidden = true;
+    exportImgTarget = null;
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  async function runExportImage() {
+    const ledger = exportImgTarget;
+    if (!ledger || exporting) return;
+    exporting = true;
+    const btn = $('#btn-export-img-ok');
+    const msg = $('#export-img-msg');
+    const format = $('#export-img-format').value || 'png';
+    const base = sanitizeFileName($('#export-img-name').value) || '表格';
+    if (btn) btn.disabled = true;
+    if (msg) msg.textContent = '正在生成图片…';
+    try {
+      const canvas = await renderLedgerCanvas(ledger);
+      const mime = format === 'jpg' ? 'image/jpeg' : (format === 'webp' ? 'image/webp' : 'image/png');
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('图片生成失败'))), mime, 0.92);
+      });
+      downloadBlob(blob, base + '.' + format);
+      if (msg) msg.textContent = '已导出：' + base + '.' + format;
+      setStatus('表格图片已导出');
+      setTimeout(() => { if (exportImgTarget === ledger) closeExportImage(); }, 800);
+    } catch (e) {
+      if (msg) msg.textContent = '导出失败：' + (e && e.message ? e.message : '未知错误');
+    } finally {
+      exporting = false;
+      if (btn) btn.disabled = false;
+    }
   }
 
   function insertMoney(type) {
@@ -2327,7 +2560,8 @@
       if (addBtn) {
         const ledger = addBtn.closest('.ledger');
         if (ledger) {
-          if (addBtn.dataset.act === 'voucher') insertVoucher();
+          if (addBtn.dataset.act === 'export-image') openExportImage(ledger);
+          else if (addBtn.dataset.act === 'voucher') insertVoucher();
           else insertLedgerRowInLedger(ledger, addBtn.dataset.type || 'expense');
         }
         return;
@@ -2502,6 +2736,18 @@
     el.settingsModal.addEventListener('click', (e) => {
       if (e.target.closest && e.target.closest('[data-close]')) closeSettings();
     });
+
+    /* 导出表格图片弹窗 */
+    const exportModal = $('#export-img-modal');
+    if (exportModal) {
+      exportModal.addEventListener('click', (e) => {
+        if (e.target.closest && e.target.closest('[data-close]')) closeExportImage();
+      });
+      $('#btn-export-img-ok').addEventListener('click', runExportImage);
+      $('#export-img-name').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); runExportImage(); }
+      });
+    }
     $('#btn-change-pw').addEventListener('click', changePassword);
     $('#btn-backup-now').addEventListener('click', async () => {
       try { await api('/api/backup', { method: 'POST' }); await loadBackupList(); setStatus('备份已创建'); }
