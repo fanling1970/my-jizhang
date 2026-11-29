@@ -1466,18 +1466,14 @@
     return String(name || '').replace(/[\\/:*?"<>|\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim();
   }
 
-  /** 把整张表格（含标题行、凭证行、合计行）渲染成 canvas */
-  async function renderLedgerCanvas(ledger) {
+  /** 把整张表格（含标题行、凭证行、合计行）渲染成 canvas；quality = 清晰度倍数 */
+  async function renderLedgerCanvas(ledger, quality) {
     /* 懒加载图片先解码，保证排版高度与屏幕上一致 */
     const srcImgs = $$('img', ledger);
     await Promise.all(srcImgs.map((im) => (im.decode ? im.decode().catch(() => {}) : Promise.resolve())));
 
     const rect = ledger.getBoundingClientRect();
-    const tableEl = ledger.querySelector('.ledger-table');
-    const tRect = tableEl ? tableEl.getBoundingClientRect() : rect;
     const w = Math.max(1, Math.round(rect.width));
-    /* 高度按表格本身算：底部按钮条不导出，避免底部留白 */
-    const h = Math.max(1, Math.round(tRect.height) + 2);
 
     /* 导出时始终包含被折叠的凭证行 */
     const wasFolded = ledger.classList.contains('vouchers-folded');
@@ -1512,18 +1508,29 @@
 
     clone.style.margin = '0';
     clone.style.width = w + 'px';
-    clone.style.height = h + 'px';
+    clone.style.height = 'auto';
     clone.style.overflow = 'visible';
     clone.style.borderRadius = '4px';
 
+    /* 挂到文档外测量真实尺寸：内联样式后行高/换行与原表可能有细微差异，
+       直接按原表格高度裁剪会把最后一行（合计行）切掉 */
     const holder = document.createElement('div');
+    holder.style.cssText = 'position:fixed;left:-100000px;top:0;width:' + w + 'px;background:#ffffff;';
+    holder.appendChild(clone);
+    document.body.appendChild(holder);
+    const measured = clone.getBoundingClientRect();
+    const fw = Math.max(1, Math.round(measured.width) || w);
+    /* +16px 余量：SVG 内文字行高与页面渲染可能有细微差异，避免最后一行被裁掉 */
+    const fh = Math.max(1, Math.round(measured.height) + 16);
+    holder.remove();
+
+    holder.style.cssText = 'width:' + fw + 'px;height:' + fh + 'px;background:#ffffff;';
     holder.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
-    holder.style.cssText = 'width:' + w + 'px;height:' + h + 'px;background:#ffffff;';
     holder.appendChild(clone);
 
     const xml = new XMLSerializer().serializeToString(holder);
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h +
-      '" viewBox="0 0 ' + w + ' ' + h + '"><foreignObject x="0" y="0" width="' + w + '" height="' + h + '">' +
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + fw + '" height="' + fh +
+      '" viewBox="0 0 ' + fw + ' ' + fh + '"><foreignObject x="0" y="0" width="' + fw + '" height="' + fh + '">' +
       xml + '</foreignObject></svg>';
 
     const svgImg = new Image();
@@ -1533,11 +1540,13 @@
       svgImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
     });
 
-    /* 2 倍分辨率导出，超长表格自动降级，避免超出 canvas 限制 */
-    const scale = Math.max(1, Math.min(2, 8000 / w, 8000 / h));
+    /* 按清晰度倍数导出；超长表格自动降级，避免超出 canvas 尺寸/面积限制 */
+    const requested = Math.max(1, Number(quality) || 2);
+    const maxScale = Math.min(16000 / fw, 16000 / fh, Math.sqrt(2.4e8 / (fw * fh)));
+    const scale = Math.max(0.5, Math.min(requested, maxScale));
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(w * scale));
-    canvas.height = Math.max(1, Math.round(h * scale));
+    canvas.width = Math.max(1, Math.round(fw * scale));
+    canvas.height = Math.max(1, Math.round(fh * scale));
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -1590,7 +1599,8 @@
     if (btn) btn.disabled = true;
     if (msg) msg.textContent = '正在生成图片…';
     try {
-      const canvas = await renderLedgerCanvas(ledger);
+      const quality = Number($('#export-img-quality').value) || 2;
+      const canvas = await renderLedgerCanvas(ledger, quality);
       const mime = format === 'jpg' ? 'image/jpeg' : (format === 'webp' ? 'image/webp' : 'image/png');
       const blob = await new Promise((resolve, reject) => {
         canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('图片生成失败'))), mime, 0.92);

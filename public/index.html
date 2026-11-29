@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>my-jizhang · 家庭记账本</title>
-  <link rel="stylesheet" href="styles.css?v=20261129c">
+  <link rel="stylesheet" href="styles.css?v=20261129d">
 </head>
 <body>
   <div class="app">
@@ -169,6 +169,14 @@
             <option value="webp">WEBP（体积更小）</option>
           </select>
         </div>
+        <div class="set-row">
+          <label>清晰度</label>
+          <select id="export-img-quality">
+            <option value="2">标准（2 倍，推荐）</option>
+            <option value="3">高清（3 倍，文件更大）</option>
+            <option value="4">超清（4 倍，文件最大）</option>
+          </select>
+        </div>
         <div class="set-row-actions">
           <button class="set-btn primary" id="btn-export-img-ok">导出</button>
           <button class="set-btn" data-close>取消</button>
@@ -273,6 +281,6 @@
   <!-- 轻量提示条 -->
   <div class="toast" id="toast" hidden></div>
 
-  <script src="app.js?v=20261129c"></script>
+  <script src="app.js?v=20261129d"></script>
 </body>
 </html>
