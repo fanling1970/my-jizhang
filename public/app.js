@@ -1273,6 +1273,17 @@
     return appendLedgerRow(ledger, type);
   }
 
+  /** 在指定数据行后插入凭证行（若表格处于折叠状态先展开），返回新行 */
+  function addVoucherRow(ledger, ownerRow) {
+    if (!ledger || !ownerRow) return null;
+    if (isVouchersFolded(ledger)) { ledger.classList.remove('vouchers-folded'); syncVoucherBtn(ledger); }
+    const end = groupEndRow(ownerRow);
+    const v = createVoucherRow();
+    end.after(v);
+    recalcTotals(); markDirty(); commitHistory(true);
+    return v;
+  }
+
   /** 插入凭证行：必须光标在「内容」输入框内，否则无效 */
   function insertVoucher() {
     if (!state.activeId) return;
@@ -1290,14 +1301,27 @@
     const ledger = desc.closest('.ledger');
     const ownerRow = desc.closest('.ledger-row');
     if (!ledger || !ownerRow) { setStatus('请先把光标放到表格的内容输入框里'); return; }
-    /* 折叠状态下新增凭证行会被隐藏，插入前先展开 */
-    if (isVouchersFolded(ledger)) { ledger.classList.remove('vouchers-folded'); syncVoucherBtn(ledger); }
-    const end = groupEndRow(ownerRow);
-    const v = createVoucherRow();
-    end.after(v);
-    recalcTotals(); markDirty(); commitHistory(true);
+    const v = addVoucherRow(ledger, ownerRow);
     desc.focus(); // 还焦点给来源内容框（浏览器恢复其选区）
     v.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** 工具栏「＋ 凭证」：对最近点击的表格插入凭证行（有光标行则插在其后，否则追加到表格末尾） */
+  function insertVoucherFromBar() {
+    if (!state.activeId) return;
+    const ledger = currentLedger();
+    if (!ledger) { setStatus('请先点击要添加凭证的表格'); return; }
+    const ctx = findLedgerContext();
+    let ownerRow = ctx && ctx.ledger === ledger ? ctx.ownerRow : null;
+    if (!ownerRow) {
+      const rows = $$('.ledger-row', ledger);
+      ownerRow = rows.length ? rows[rows.length - 1] : null;
+    }
+    if (!ownerRow) { setStatus('表格里还没有数据行'); return; }
+    const v = addVoucherRow(ledger, ownerRow);
+    if (!v) return;
+    v.scrollIntoView({ block: 'nearest' });
+    setStatus('已插入凭证行');
   }
 
   /* ---------------- 折叠凭证 / 插入标题 ---------------- */
@@ -2756,6 +2780,7 @@
     $('#btn-income').addEventListener('click', () => insertMoney('income'));
     $('#btn-expense').addEventListener('click', () => insertMoney('expense'));
     $('#btn-total').addEventListener('click', () => insertTotal());
+    $('#btn-add-voucher').addEventListener('click', insertVoucherFromBar);
     $('#btn-voucher-toggle').addEventListener('click', toggleVouchers);
     $('#btn-insert-title').addEventListener('click', insertLedgerTitle);
 
